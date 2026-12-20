@@ -1,14 +1,81 @@
-const states=[
- {id:'received',name:'Заявка получена',kicker:'ЗАЯВКА ПРИНЯТА',title:'Мы получили вашу заявку',text:'Заявка зарегистрирована. Скоро начнём проверять позиции и искать товары у поставщиков.',action:'Сейчас ничего делать не нужно — мы приступим к подбору.',step:0},
- {id:'matching',name:'Подбираем товары',kicker:'СЕЙЧАС В РАБОТЕ',title:'Подбираем товары',text:'Мы нашли предложения для 9 из 10 позиций. Последний товар ещё подбираем у поставщиков.',action:'Сейчас ничего делать не нужно — сообщим, когда предложение будет готово.',step:1},
- {id:'proposal',name:'Предложение готово',kicker:'НУЖНО ВАШЕ РЕШЕНИЕ',title:'Предложение готово',text:'В этом демонстрационном состоянии подбор завершён. Проверьте соответствие товаров вашему запросу и согласуйте предложение с менеджером. Данные позиций ниже остаются исходными.',action:'Ваш следующий шаг: проверить позиции и подтвердить предложение.',step:2},
- {id:'invoiced',name:'Счёт выставлен',kicker:'ОЖИДАЕМ ОПЛАТУ',title:'Счёт подготовлен',text:'Предложение согласовано, счёт доступен в разделе документов. Статус заявки и статус оплаты показываются отдельно.',action:'Скачайте счёт и передайте его в бухгалтерию. В этом демо счёт учебный.',step:3},
- {id:'paid',name:'Оплата подтверждена',kicker:'ГОТОВИМ ОТГРУЗКУ',title:'Оплата подтверждена',text:'Оплата отмечена как полученная в демонстрационном сценарии. Мы готовим товары к отгрузке.',action:'Ожидайте сообщения о готовности отгрузки.',step:4},
- {id:'shipped',name:'Передано в отгрузку',kicker:'ЗАЯВКА ОБРАБОТАНА',title:'Товары переданы в отгрузку',text:'Подбор, согласование и подготовка счёта завершены. Товары переданы на следующий этап.',action:'Сведения о фактической доставке появятся после подключения логистики.',step:5}
-];
-const money=n=>new Intl.NumberFormat('ru-RU',{style:'currency',currency:'RUB',maximumFractionDigits:0}).format(n/100);
-const escape=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
-async function init(){const response=await fetch('./materials/order.json');if(!response.ok)throw new Error('Данные заявки недоступны');const order=await response.json();const total=order.items.reduce((a,i)=>a+(i.lineTotalKopecks??0),0);document.querySelector('#total').textContent=money(total);document.querySelector('.sumrow strong').textContent=money(total);
-document.querySelector('#items').innerHTML=order.items.map((i)=>`<article class="item ${i.status==='pending'?'pending':''}"><span class="item-number">${String(i.id).padStart(2,'0')}</span><div class="item-main"><span class="item-label">ВАША ПОЗИЦИЯ</span><h4>${escape(i.clientName)}</h4><div class="match"><span class="match-arrow">↳</span><div><span class="item-label">ПРЕДЛОЖЕНИЕ ПОСТАВЩИКА</span><p>${i.supplierName?escape(i.supplierName):'<span class="awaiting">Товар пока подбирается</span>'}</p>${i.supplierSku?`<small>Арт. ${escape(i.supplierSku)}</small>`:''}</div></div>${i.shippingEta?`<div class="eta">◷ &nbsp; Отгрузка: ${escape(i.shippingEta)}</div>`:'<div class="eta">Срок отгрузки уточняется</div>'}</div><div class="item-values"><span class="qty">${i.quantity} ${escape(i.unit)}</span>${i.unitPriceKopecks===null?'<span class="no-price">Цена уточняется</span>':`<span class="unit-price">${money(i.unitPriceKopecks)} / ${escape(i.unit)}</span><strong>${money(i.lineTotalKopecks)}</strong>`}</div></article>`).join('');
-const selector=document.querySelector('#stage');function render(){const state=states.find(s=>s.id===selector.value);document.querySelector('#stage-kicker').textContent=state.kicker;document.querySelector('#stage-title').textContent=state.title;document.querySelector('#stage-text').textContent=state.text;document.querySelector('#stage-action').textContent=state.action;document.querySelector('#progress-label').textContent=`Этап ${state.step+1} из ${states.length}`;document.querySelector('#steps').innerHTML=states.map((s,i)=>`<div class="step ${i<state.step?'done':i===state.step?'current':''}"><span class="step-icon">${i<state.step?'✓':String(i+1).padStart(2,'0')}</span><span>${s.name}</span></div>`).join('');const paid=state.step>=4;document.querySelector('#payment').innerHTML=`<span class="dot"></span> ${paid?'Подтверждена': 'Не оплачено'}`;document.querySelector('#payment').classList.toggle('is-paid',paid);document.querySelector('#payment-note').textContent=paid?'Оплата подтверждена в демонстрационном сценарии. Учебный счёт не предназначен для оплаты.':'Оплата рассматривается отдельно от обработки заявки. Учебный счёт не предназначен для оплаты.';document.querySelector('#total-note').textContent=state.step<2?'Промежуточная сумма. Стоимость последней позиции пока не учтена и итог может измениться.':'Сумма по 9 оценённым позициям в учебных данных. Для позиции № 10 цена не предоставлена; окончательный итог неизвестен.';}selector.addEventListener('change',render);render()}
-init().catch(e=>{document.querySelector('#items').textContent='Не удалось загрузить товары. Обновите страницу.';console.error(e)});
+const $ = selector => document.querySelector(selector)
+const escapeText = value => String(value).replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;')
+const rubles = new Intl.NumberFormat('ru-RU',{style:'currency',currency:'RUB',minimumFractionDigits:0})
+const money = n => rubles.format(n/100)
+
+// The invoice covers only the matched lines. The remaining request stays open.
+const stages = [
+ ['Заявка получена','Проверяем список','Проверим количество и размеры, затем запросим цены у поставщиков. От вас пока ничего не требуется.'],
+ ['Подбор товаров','Подобрано 9 из 10 позиций','Ищем тройник DN160/110 45°. Его цена пока неизвестна, поэтому общая сумма заявки может увеличиться. Можно дождаться подбора или проверить предложение на 9 позиций.'],
+ ['Согласование','Проверьте 9 позиций','Сверьте товары и сроки отгрузки. Можно согласовать первую партию сейчас. Тройник продолжим подбирать отдельно.'],
+ ['Подготовка партии','Готовим 9 позиций','Первая партия согласована. После подтверждения оплаты начнётся отсчёт сроков отгрузки. Тройник в эту партию не входит.'],
+ ['Отгрузка','Первая партия отгружена','Отгружены 9 согласованных позиций. Для тройника подготовим отдельное предложение, когда получим цену. Дополнительных действий пока не требуется.']
+]
+const scenarios = [...stages.map(([name],i)=>i===3?'Партия согласована':name)]
+scenarios.splice(4,0,'Оплата получена')
+function start(order){
+ const {payer,items,invoice}=order
+ const matched=items.filter(i=>i.status==='matched')
+ const total=matched.reduce((s,i)=>s+i.lineTotalKopecks,0)
+ if(total!==order.totalKopecks || matched.length!==order.processedCount || items.length!==order.totalCount || matched.some(i=>i.quantity*i.unitPriceKopecks!==i.lineTotalKopecks)) throw Error('Несовпадение данных')
+ $('h1').textContent='Заявка № '+order.number
+ $('#payer').innerHTML=[payer.name,'ИНН '+payer.inn,'КПП '+payer.kpp,payer.address,payer.email].map(escapeText).join('<br>')
+ const mode=$('#mode'), search=$('input')
+ mode.innerHTML=scenarios.map((s,i)=>'<option value="'+i+'">'+s+'</option>').join('')
+ let filter=0, stage, rows
+ function change(n){
+  mode.value=n
+  stage=n>3?n-1:n
+  const paid=n>=4
+  const [,title,description]=stages[stage]
+  const note=n===4?'Оплата за 9 позиций получена. Отгрузим 7 позиций через 2–3 рабочих дня после оплаты и ещё 2 через 5–7. Тройник подбираем отдельно.':description
+  rows=items.map(i=>stage?i:{id:i.id,clientName:i.clientName,quantity:i.quantity,unit:i.unit,status:'pending'})
+  $('#summary').innerHTML=`
+   <div class="hero"><article>
+   <small>Этап ${stage+1} из 5 · ${stages[stage][0]}</small>
+   <h2>${n===4?'Готовим отгрузку':title}</h2><p>${note}</p>
+   ${stage===1?'<button data-step="2">Проверить предложение</button>':stage===2?'<button data-step="3">Согласовать 9 позиций в демо</button>':''}
+   ${stage?'<button class="link" id="pending">Что в подборе?</button>':''}
+   </article><aside>
+   <small>${stage?'Счёт '+escapeText(invoice.number):'Счёт ещё не выставлен'}</small>
+   <b>${stage?money(total):'Ждём цены'}</b>
+   ${stage?`<div>9 позиций · ${paid?'Оплачено':'Не оплачено'}</div>
+   <a href="materials/invoice-demo.pdf" download>Скачать счёт · PDF</a>
+   <span>${paid?'Исходный PDF до оплаты':'Учебный счёт · не оплачивать'}</span>`:'Оплата не требуется'}
+   </aside></div>
+   <ol>${stages.map(([s],i)=>`<li class="${i<=stage?'active':''}" ${i===stage?'aria-current="step"':''}><i>${i<stage?'✓':i+1}</i>${s}</li>`).join('')}</ol>`
+  const next=$('[data-step]')
+  if(next)next.onclick=()=>change(Number(next.dataset.step))
+  if(stage)$('#pending').onclick=()=>{select(2);$('#goods').scrollIntoView()}
+  select(0)
+ }
+ function select(index){
+  filter=index
+  search.value=''
+  const count=rows.filter(i=>i.status==='matched').length
+  $('nav').innerHTML=['Все '+rows.length,'Подобраны '+count,'В подборе '+(rows.length-count)].map((label,i)=>`<button aria-pressed="${i===index}">${label}</button>`).join('')
+  document.querySelectorAll('nav button').forEach((b,i)=>b.onclick=()=>{select(i);$('nav').children[i].focus()})
+  render()
+ }
+ function render(){
+  const q=search.value.trim().toLowerCase()
+  const shown=rows.filter(i=>(!filter||i.status===(filter===1?'matched':'pending'))&&[i.clientName,i.supplierName,i.supplierSku].join(' ').toLowerCase().includes(q))
+  $('#list').innerHTML=shown.map(i=>{
+   const found=i.status==='matched'
+   return `<article class="row"><em>${String(i.id).padStart(2,'0')}</em>
+   <div><small>Ваша позиция</small>${escapeText(i.clientName)}</div>
+   <div><small>${found?'Предложение · '+escapeText(i.supplierSku):'Предложение'}</small>
+   ${found?escapeText(i.supplierName):'<mark>В подборе</mark>'}
+   <span>${found?(stage===4?'Отгружено · срок по предложению ':'Отгрузка · ')+escapeText(i.shippingEta):'Срок уточняется'}</span></div>
+   <div class="price"><small>${i.quantity} ${escapeText(i.unit)} ${found?'× '+money(i.unitPriceKopecks):''}</small>
+   ${found?money(i.lineTotalKopecks):'Цена уточняется'}</div></article>`
+  }).join('')||'<p>Нет подходящих позиций. <button id="reset">Сбросить фильтры</button></p>'
+  if($('#reset'))$('#reset').onclick=()=>select(0)
+ }
+ search.oninput=render
+ mode.onchange=()=>change(Number(mode.value))
+ change(1)
+}
+fetch('materials/order.json').then(r=>r.json()).then(start).catch(()=>{
+ $('#summary').innerHTML='Не удалось проверить данные заявки. <a href="">Повторить загрузку</a>'
+})
